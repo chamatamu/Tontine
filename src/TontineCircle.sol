@@ -26,6 +26,11 @@ interface IWinnerPicker {
 /// Default rule: a member who misses a round is kicked at settlement and
 /// forfeits everything deposited so far. The circle continues with the
 /// remaining members; kicked members receive nothing further.
+///
+/// Degenerate case: if every member who has not yet won gets kicked, the
+/// remaining rounds are paid among that round's own contributors (past
+/// winners who kept paying) — a sub-ROSCA. This guarantees the contract can
+/// never strand deposited funds, whatever path the circle takes.
 contract TontineCircle is ZamaMultiChainConfig {
     // ---------------------------------------------------------------- config
     IERC7984 public immutable asset;
@@ -58,7 +63,7 @@ contract TontineCircle is ZamaMultiChainConfig {
     event CircleStarted(uint256 startTimestamp);
     event Deposited(address indexed member, uint256 indexed round);
     event MemberKicked(address indexed member, uint256 indexed round);
-    event RoundSettled(uint256 indexed round, address indexed winner);
+    event RoundSettled(uint256 indexed round, address indexed winner, bool degenerate);
     event CircleCompleted();
 
     error NotMember();
@@ -180,7 +185,29 @@ contract TontineCircle is ZamaMultiChainConfig {
                 eligible[eligibleCount++] = members[i];
             }
         }
-        if (eligibleCount == 0 || paidInRound == 0) revert RoundNotResolved();
+        // Degenerate circle: every member who has not yet won was kicked.
+        // The round is paid among THIS round's contributors (a sub-ROSCA
+        // among past winners) so funds can never strand in the contract.
+        if (eligibleCount == 0) {
+            address[] memory payers_ = new address[](members.length);
+            uint256 payerCount;
+            for (uint256 i = 0; i < members.length; i++) {
+                if (paid[round][members[i]]) {
+                    payers_[payerCount++] = members[i];
+                }
+            }
+            if (payerCount == 0) {
+                // Nothing deposited: resolve as an empty round (pot is zero).
+                _advanceRound(round);
+                emit RoundSettled(round, address(0), true);
+                return;
+            }
+            _advanceRound(round);
+            address winner = _pickAndPay(round, payers_, payerCount);
+            emit RoundSettled(round, winner, true);
+            return;
+        }
+        if (paidInRound == 0) revert RoundNotResolved();
         // Anti-grief: nobody may settle a round whose commitment window is
         // still open — otherwise an early depositor could settle early and
         // take a pot built from partial deposits.
@@ -190,6 +217,13 @@ contract TontineCircle is ZamaMultiChainConfig {
         }
 
         // Effects first: lock the round result before moving funds.
+        _advanceRound(round);
+
+        address winner = _pickAndPay(round, eligible, eligibleCount);
+        emit RoundSettled(round, winner, false);
+    }
+
+    function _advanceRound(uint256 round) internal {
         if (round == memberCount) {
             settled = true;
             emit CircleCompleted();
@@ -197,9 +231,6 @@ contract TontineCircle is ZamaMultiChainConfig {
             currentRound = round + 1;
             roundDeadline[round + 1] = block.timestamp + periodLength;
         }
-
-        address winner = _pickAndPay(round, eligible, eligibleCount);
-        emit RoundSettled(round, winner);
     }
 
     function _pickAndPay(uint256 round, address[] memory eligible, uint256 eligibleCount)

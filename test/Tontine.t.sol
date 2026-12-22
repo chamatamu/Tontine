@@ -219,9 +219,8 @@ contract TontineTest is TestFhevm {
             // Find that winner's key and decrypt their payout: exactly POT.
             for (uint256 i = 0; i < N; i++) {
                 if (members[i] == w) {
-                    uint64 clear = decrypt(
-                        euint64.wrap(asset.lastTransferHandle()), address(circle), memberAccounts[i].key
-                    );
+                    uint64 clear =
+                        decrypt(euint64.wrap(asset.lastTransferHandle()), address(circle), memberAccounts[i].key);
                     assertEq(uint256(clear), POT);
                 }
             }

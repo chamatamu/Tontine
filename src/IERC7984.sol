@@ -10,7 +10,10 @@ interface IERC7984 {
     function confidentialTransfer(address to, externalEuint64 encryptedAmount, bytes calldata inputProof)
         external
         returns (bool);
-    function confidentialTransferFrom(address from, address to, externalEuint64 encryptedAmount, bytes calldata inputProof)
-        external
-        returns (bool);
+    function confidentialTransferFrom(
+        address from,
+        address to,
+        externalEuint64 encryptedAmount,
+        bytes calldata inputProof
+    ) external returns (bool);
 }

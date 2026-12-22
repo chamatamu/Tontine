@@ -40,7 +40,10 @@ contract Mock7984 is IERC7984 {
     mapping(address => uint256) public clearCredit;
     uint256 public lastDecryptedAmount;
 
-    function confidentialTransferFrom(address from, address to, externalEuint64 encAmount, bytes calldata) external returns (bool) {
+    function confidentialTransferFrom(address from, address to, externalEuint64 encAmount, bytes calldata)
+        external
+        returns (bool)
+    {
         if (!operatorApproved[from][msg.sender]) revert NotOperator();
         uint256 amt = _decryptedOf(encAmount);
         clearDebit[from] += amt;
@@ -89,5 +92,14 @@ contract Mock7984 is IERC7984 {
 
     function publicTotalSupply() external view returns (uint256) {
         return totalMinted;
+    }
+}
+
+/// @dev Pseudo-random pick seeded per round — used by fuzz tests to prove the
+///      circle is safe under ANY winner order, not just sequential.
+contract ShufflingPicker is IWinnerPicker {
+    function pickWinner(uint256 round, address[] calldata eligible) external pure returns (uint256) {
+        uint256 h = uint256(keccak256(abi.encodePacked(round, eligible.length)));
+        return h % eligible.length;
     }
 }
