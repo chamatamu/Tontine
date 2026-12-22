@@ -120,17 +120,28 @@ does not include it). Without it, SDK-side EIP-712 domains are built without
 the ProtocolConfig reference. We added it manually; the `InvalidSigner`
 failure persisted across both configurations, so this is a separate gap.
 
-## Hypotheses (for Zama to confirm)
+## Forensic update (same day, deeper): signatures are NOT from the registered coprocessor signer set
 
-1. **Relayer/coprocessor signer set desync:** the relayer
-   (`relayer.testnet.zama.org`) signs the input proof with coprocessor signer
-   keys that the deployed BSC-testnet `InputVerifier`/`Coprocessor`
-   (`0x24f6bBCd…ce08`) does not recognize (key rotation not reflected on-chain,
-   or relayer updated ahead of contracts).
-2. **SDK signing-path defect:** the SDK signs the input proof with a
-   per-instance ephemeral key where the verifier expects the user's wallet
-   (or a registered binding) — possibly a missing registration step that
-   `guides/encrypt-decrypt.md` does not document for BSC testnet.
+On-chain facts (replayable `eth_call`, InputVerifier `0xDd378841F0125656b97818d9d371e1027Df4c424`):
+
+- `getCoprocessorSigners()` → 5 signers, `getThreshold()` → **3**:
+  `0xefcfbe659c055e52de50df781a14b7f3d934db79`,
+  `0x38007a22b474c3f67cd44f51b4441342f31c8f90`,
+  `0x9b5e8cfea7b5e7c55956641101bb8702d9356388`,
+  `0xfe5b85c9051d409159b9e0037289d04fcccf2f9e`,
+  `0x07d97a42059089551817de9092b65c8a5c02af7f`
+- `eip712Domain()` (ERC-5267) → `InputVerification`, version `1`, **chainId 10901**, verifyingContract `0x483b9dE0…D955` — **identical to the SDK preset**, so our config is not the mismatch.
+- The Sepolia InputVerifier (`0xBBC1fFCd…84DA0`) registers the **same 5 signers** — so this is not a BSC-only key-set difference.
+
+Proof analysis (run 3, SDK 4.0.0-alpha.21):
+
+- The SDK obtains the proof from the relayer endpoint `v2/input-proof` (see `encrypt.worker.js`: `relayerOperation: INPUT_PROOF → coprocessorEip712Signatures`) — the signatures come from the relayer, not from the client.
+- The 196-byte proof body parses as three 65-byte ECDSA signatures (v at offsets 64/129/194) plus a 1-byte `extraData` tail.
+- **ECDSA recovery of all three signatures against the verifier's own domain + typehash (`EIP712_INPUT_VERIFICATION_TYPEHASH()` read on-chain) recovers addresses that are NOT in the registered signer set**, across every digest variant (host chainId 97 vs gateway 10901; extraData empty / 1-byte / full).
+- Therefore `InvalidSigner` is not a digest-shape mismatch we can work around: **`relayer.testnet.zama.org` signs input proofs with keys outside the registered coprocessor signer set** (which the verifier requires 3-of-5 of).
+
+Conclusion: the defect sits in Zama's relayer/coprocessor signing infrastructure for BSC testnet (and would equally break Sepolia if the same relayer keys are used there — worth checking on Zama's side). Nothing in our contracts, SDK config, or flow can produce an accepted proof until the relayer signs with the registered keys (or the on-chain set is updated to include the relayer's keys).
+
 
 ## What we need
 
