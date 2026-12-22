@@ -5,11 +5,17 @@ import {FHE, ebool, euint64, externalEuint64} from "@fhevm/solidity/lib/FHE.sol"
 import {ZamaMultiChainConfig} from "@fhevm/solidity/config/ZamaConfig.sol";
 import {IERC7984} from "./IERC7984.sol";
 
-/// @notice Pluggable winner selection: tests use deterministic pickers,
-///         production uses Chainlink VRF. The picker MUST return an index
-///         into `eligible`; the circle enforces the bounds itself.
+/// @notice Pluggable winner selection. Verifiable randomness (Chainlink VRF)
+///         is asynchronous, so selection is a two-phase handshake:
+///         1. The circle calls `requestWinner(round, candidates)`.
+///         2. The picker MUST eventually call back
+///            `TontineCircle.receiveWinner(round, winnerIndex)` — either in
+///            the same transaction (deterministic test pickers) or later from
+///            the VRF coordinator's fulfillment.
+///         The circle clamps the returned index modulo the candidate count;
+///         a picker cannot select address(0) or an out-of-range entry.
 interface IWinnerPicker {
-    function pickWinner(uint256 round, address[] calldata eligible) external returns (uint256);
+    function requestWinner(uint256 round, address[] calldata candidates) external returns (uint256 requestId);
 }
 
 /// @title TontineCircle
@@ -57,12 +63,18 @@ contract TontineCircle is ZamaMultiChainConfig {
     mapping(address member => bool kicked) public kicked;
     uint256 public kickedCount;
 
+    // Two-phase winner selection: exactly one round may await randomness.
+    uint256 public pendingRound; // 0 = none
+    mapping(uint256 round => bool degenerate) public roundDegenerate;
+    address[] private _pendingCandidates;
+
     uint256 private _locked;
 
     event MemberJoined(address indexed member, uint256 memberIndex);
     event CircleStarted(uint256 startTimestamp);
     event Deposited(address indexed member, uint256 indexed round);
     event MemberKicked(address indexed member, uint256 indexed round);
+    event WinnerSelectionRequested(uint256 indexed round, uint256 candidateCount);
     event RoundSettled(uint256 indexed round, address indexed winner, bool degenerate);
     event CircleCompleted();
 
@@ -72,10 +84,12 @@ contract TontineCircle is ZamaMultiChainConfig {
     error AlreadyDeposited();
     error AlreadySettled();
     error Kicked();
-    error WinnerIndexOutOfBounds();
     error ReentrantCall();
     error BadRound();
     error RoundNotResolved();
+    error SettlementPending();
+    error NotPicker();
+    error RoundNotPending();
 
     modifier nonReentrant() {
         if (_locked == 1) revert ReentrantCall();
@@ -155,10 +169,12 @@ contract TontineCircle is ZamaMultiChainConfig {
     ///         1. All active members paid before the deadline → settle now.
     ///         2. Deadline passed → unpaid members are auto-kicked (forfeit
     ///            prior deposits), then the round settles with whoever paid.
-    ///         The pot is the encrypted sum of valid contributions; the chain
-    ///         never learns it in the clear.
+    ///         Settlement locks the round, then requests randomness from the
+    ///         picker; the payout completes in `receiveWinner` — synchronously
+    ///         for deterministic pickers, or after the VRF fulfills.
     function settleRound(uint256 round) external nonReentrant {
         if (settled) revert AlreadySettled();
+        if (pendingRound != 0) revert SettlementPending();
         if (round == 0 || round > memberCount) revert BadRound();
         if (winnerOf[round] != address(0)) revert AlreadySettled();
 
@@ -178,36 +194,35 @@ contract TontineCircle is ZamaMultiChainConfig {
         }
 
         // Eligible winners: never won, never kicked.
-        address[] memory eligible = new address[](members.length);
-        uint256 eligibleCount;
+        address[] memory candidates = new address[](members.length);
+        uint256 candidateCount;
+        bool degenerate;
         for (uint256 i = 0; i < members.length; i++) {
             if (!hasWon[members[i]] && !kicked[members[i]]) {
-                eligible[eligibleCount++] = members[i];
+                candidates[candidateCount++] = members[i];
             }
         }
+
         // Degenerate circle: every member who has not yet won was kicked.
         // The round is paid among THIS round's contributors (a sub-ROSCA
         // among past winners) so funds can never strand in the contract.
-        if (eligibleCount == 0) {
-            address[] memory payers_ = new address[](members.length);
-            uint256 payerCount;
+        if (candidateCount == 0) {
+            degenerate = true;
+            candidateCount = 0;
             for (uint256 i = 0; i < members.length; i++) {
                 if (paid[round][members[i]]) {
-                    payers_[payerCount++] = members[i];
+                    candidates[candidateCount++] = members[i];
                 }
             }
-            if (payerCount == 0) {
+            if (candidateCount == 0) {
                 // Nothing deposited: resolve as an empty round (pot is zero).
                 _advanceRound(round);
+                roundDegenerate[round] = true;
                 emit RoundSettled(round, address(0), true);
                 return;
             }
-            _advanceRound(round);
-            address winner = _pickAndPay(round, payers_, payerCount);
-            emit RoundSettled(round, winner, true);
-            return;
         }
-        if (paidInRound == 0) revert RoundNotResolved();
+        if (candidateCount == 0 || paidInRound == 0) revert RoundNotResolved();
         // Anti-grief: nobody may settle a round whose commitment window is
         // still open — otherwise an early depositor could settle early and
         // take a pot built from partial deposits.
@@ -216,11 +231,51 @@ contract TontineCircle is ZamaMultiChainConfig {
             revert RoundNotResolved();
         }
 
-        // Effects first: lock the round result before moving funds.
+        // Effects first: lock the round, then request randomness. The picker
+        // calls back receiveWinner to finish the payout.
         _advanceRound(round);
+        roundDegenerate[round] = degenerate;
 
-        address winner = _pickAndPay(round, eligible, eligibleCount);
-        emit RoundSettled(round, winner, false);
+        // Exact-size candidate list: padded slots would let a bad index land
+        // on address(0).
+        address[] memory trimmed = new address[](candidateCount);
+        for (uint256 i = 0; i < candidateCount; i++) {
+            trimmed[i] = candidates[i];
+        }
+        for (uint256 i = 0; i < candidateCount; i++) {
+            _pendingCandidates.push(trimmed[i]);
+        }
+        pendingRound = round;
+
+        emit WinnerSelectionRequested(round, candidateCount);
+        winnerPicker.requestWinner(round, trimmed);
+    }
+
+    /// @notice Completes a pending round: `winnerIndex` (typically a raw VRF
+    ///         word) is clamped modulo the candidate count, so no coordinator
+    ///         value can select address(0) or an out-of-range entry. Only the
+    ///         picker — which relays coordinator-verified randomness — can
+    ///         call this.
+    function receiveWinner(uint256 round, uint256 winnerIndex) external {
+        if (msg.sender != address(winnerPicker)) revert NotPicker();
+        if (round != pendingRound) revert RoundNotPending();
+
+        address winner = _pendingCandidates[winnerIndex % _pendingCandidates.length];
+        delete _pendingCandidates;
+        pendingRound = 0;
+        winnerOf[round] = winner;
+        hasWon[winner] = true;
+
+        emit RoundSettled(round, winner, roundDegenerate[round]);
+
+        // Payout: the encrypted sum of valid contributions — the chain never
+        // sees the pot in the clear, and the winner gets ACL to decrypt
+        // their own payout.
+        euint64 pot = encPotOf[round];
+        FHE.allowThis(pot);
+        FHE.allow(pot, winner);
+        bytes32 handle = FHE.toBytes32(pot);
+        asset.confidentialTransfer(winner, externalEuint64.wrap(handle), "");
     }
 
     function _advanceRound(uint256 round) internal {
@@ -233,34 +288,16 @@ contract TontineCircle is ZamaMultiChainConfig {
         }
     }
 
-    function _pickAndPay(uint256 round, address[] memory eligible, uint256 eligibleCount)
-        internal
-        returns (address winner)
-    {
-        // Hand the picker an exact-size array: padded slots would let a bad
-        // index land on address(0).
-        address[] memory trimmed = new address[](eligibleCount);
-        for (uint256 i = 0; i < eligibleCount; i++) {
-            trimmed[i] = eligible[i];
-        }
-        eligible = trimmed;
-        uint256 idx = winnerPicker.pickWinner(round, eligible);
-        if (idx >= eligible.length) revert WinnerIndexOutOfBounds();
-        winner = eligible[idx];
-        winnerOf[round] = winner;
-        hasWon[winner] = true;
+    // ------------------------------------------------------------------ views
 
-        // Payout: the encrypted sum of valid contributions — the chain never
-        // sees the pot in the clear, and the winner gets ACL to decrypt
-        // their own payout.
-        euint64 pot = encPotOf[round];
-        FHE.allowThis(pot);
-        FHE.allow(pot, winner);
-        bytes32 handle = FHE.toBytes32(pot);
-        asset.confidentialTransfer(winner, externalEuint64.wrap(handle), "");
+    /// @notice True while the round awaits the picker's callback.
+    function winnerPending(uint256 round) external view returns (bool) {
+        return round == pendingRound;
     }
 
-    // ------------------------------------------------------------------ views
+    function pendingCandidates() external view returns (address[] memory) {
+        return _pendingCandidates;
+    }
 
     function memberList() external view returns (address[] memory) {
         return members;

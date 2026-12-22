@@ -31,6 +31,7 @@ contract TontineInvariants is TestFhevm {
         asset.setPotFallback(AMOUNT * N); // full-pot default for payout decryption
         picker = new ShufflingPicker();
         circle = new TontineCircle(IERC7984(address(asset)), AMOUNT, PERIOD, N, picker);
+        picker.setCircle(circle);
 
         for (uint256 i = 0; i < N; i++) {
             memberAccounts[i] = makeAccount(string.concat("inv", vm.toString(i)));
@@ -102,6 +103,9 @@ contract TontineInvariants is TestFhevm {
             asset.setPotFallback(payersThisRound * AMOUNT);
 
             circle.settleRound(round);
+            if (circle.winnerPending(round)) {
+                picker.fulfillWinner(round);
+            }
 
             // Invariant: winners never repeat — EXCEPT degenerate rounds
             // (no member left who hasn't won), where a past winner is paid.

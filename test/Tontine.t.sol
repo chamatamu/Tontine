@@ -28,6 +28,7 @@ contract TontineTest is TestFhevm {
         asset.setPotFallback(POT);
         picker = new SequentialPicker();
         circle = new TontineCircle(IERC7984(address(asset)), AMOUNT, PERIOD, N, picker);
+        picker.setCircle(circle);
 
         for (uint256 i = 0; i < N; i++) {
             memberAccounts[i] = makeAccount(string.concat("member", vm.toString(i)));
@@ -69,6 +70,7 @@ contract TontineTest is TestFhevm {
         for (uint256 round = 1; round <= N; round++) {
             _depositAllRound(round);
             circle.settleRound(round);
+            picker.fulfillWinner(round);
         }
     }
 
@@ -145,6 +147,7 @@ contract TontineTest is TestFhevm {
         // After deadline: settle kicks the 3 unpaid members, pays member 0.
         vm.warp(circle.roundDeadline(1) + 1);
         circle.settleRound(1);
+        picker.fulfillWinner(1);
         assertTrue(circle.kicked(members[2]));
         assertTrue(circle.kicked(members[3]));
         assertTrue(circle.kicked(members[4]));
@@ -155,6 +158,7 @@ contract TontineTest is TestFhevm {
         _joinAll();
         _depositAllRound(1);
         circle.settleRound(1);
+        picker.fulfillWinner(1);
         vm.expectRevert(TontineCircle.AlreadySettled.selector);
         circle.settleRound(1);
     }
@@ -210,6 +214,7 @@ contract TontineTest is TestFhevm {
         for (uint256 round = 1; round <= N; round++) {
             _depositAllRound(round);
             circle.settleRound(round);
+            picker.fulfillWinner(round);
 
             // The payout went to the recorded winner (order is scrambled by
             // eligible-indexing — asserted fully in the winners test above).
