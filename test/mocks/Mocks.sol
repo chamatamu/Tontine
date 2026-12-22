@@ -3,13 +3,15 @@ pragma solidity ^0.8.27;
 
 import {Test} from "forge-std/Test.sol";
 import {FHE, euint64, externalEuint64} from "@fhevm/solidity/lib/FHE.sol";
-import {IERC7984} from "../../src/IERC7984.sol";
 import {IWinnerPicker} from "../../src/TontineCircle.sol";
+import {IERC7984} from "../../src/IERC7984.sol";
 
-/// @dev Deterministic pick for tests: round 1 -> first member, round 2 -> second, etc.
+/// @dev Deterministic pick for tests: round r -> eligible[r-1].
 contract SequentialPicker is IWinnerPicker {
-    function pickWinner(address, uint256 round, address[] calldata) external pure returns (uint256) {
-        return round - 1;
+    function pickWinner(uint256 round, address[] calldata eligible) external pure returns (uint256) {
+        // Clamp: eligible shrinks every round (winners are removed).
+        uint256 idx = round - 1;
+        return idx < eligible.length ? idx : eligible.length - 1;
     }
 }
 
