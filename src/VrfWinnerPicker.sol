@@ -14,6 +14,10 @@ interface IVRFCoordinatorV2 {
         uint32 callbackGasLimit,
         uint32 numWords
     ) external returns (uint256 requestId);
+
+    function createSubscription() external returns (uint64 subId);
+
+    function addConsumer(uint64 subId, address consumer) external;
 }
 
 /// @title VrfWinnerPicker

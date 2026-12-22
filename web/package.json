@@ -11,8 +11,8 @@
   },
   "dependencies": {
     "@privy-io/react-auth": "^3.54.0",
+    "@zama-fhe/relayer-sdk": "^0.4.5",
     "ethers": "^6.18.0",
-    "fhevmjs": "^0.6.2",
     "react": "^19.3.1",
     "react-dom": "^19.3.1"
   },

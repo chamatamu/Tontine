@@ -144,11 +144,29 @@ Done:
 - [x] Security review pass (second-opinion LLM review, all findings triaged)
 
 Next up (honest about what's not built yet):
-- [ ] BSC testnet deployment + Sourcify verification (adapter needs a funded Chainlink subscription)
+- [ ] VRF end-to-end demo (needs LINK in subscription 3586 — [faucet](https://faucets.chain.link/bnb-chain-testnet))
 - [ ] Web app with embedded wallet (email/social login — no seed phrase)
 - [ ] Demo video
 - [ ] Async KMS-verification pass for deposit amounts (closes the
       "wrong-size contribution counts as paid" limitation)
+
+## Deployment — BSC testnet (chain 97)
+
+All contracts verified **full match** on [Sourcify](https://sourcify.dev/#/contracts/chains/97).
+Demo circle parameters: 5 members × 100 cUSDC per round × 1 h period.
+
+| Contract | Address |
+|---|---|
+| TontineCircle (demo, SequentialPicker) | [`0x4fa2d67f4f1378f06da43f9488bc718e175a20cc`](https://sourcify.dev/contract/97/0x4fa2d67f4f1378f06da43f9488bc718e175a20cc) |
+| SequentialPicker | [`0x180f9e2c6c625753640af7d0d96155c574cefdac`](https://sourcify.dev/contract/97/0x180f9e2c6c625753640af7d0d96155c574cefdac) |
+| TontineCircle (VRF) | [`0xdb4b2c8fcbe4daa36160cd8611608ae892564eab`](https://sourcify.dev/contract/97/0xdb4b2c8fcbe4daa36160cd8611608ae892564eab) |
+| VrfWinnerPicker (Chainlink subId 3586) | [`0xda8f14456743ced1afe0b286e267b5e6453b83c8`](https://sourcify.dev/contract/97/0xda8f14456743ced1afe0b286e267b5e6453b83c8) |
+| Asset: cUSDCMock (Zama official) | `0xbD875FBC6048461f703691793049Da082CeF9e78` |
+
+The **demo circle** is fully playable: wrap USDCMock → `join()` → confidential
+`deposit()` → `settleRound()` → `fulfillWinner()` (second tx, two-phase). The
+**VRF circle** is deployed and wired to a live Chainlink subscription; its
+first settle needs LINK in sub 3586.
 
 ## Getting started
 
