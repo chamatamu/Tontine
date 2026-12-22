@@ -165,8 +165,8 @@ export default function App() {
             <button disabled={busy !== '' || !isLive()} onClick={join}>
               {busy === 'join' ? 'joining…' : '2. Join'}
             </button>
-            <button disabled={busy !== '' || !isLive()} onClick={deposit}>
-              {busy === 'deposit' ? 'encrypting + depositing…' : '3. Deposit (encrypted)'}
+            <button disabled={busy !== '' || !isLive() || (state?.round ?? 0n) === 0n} onClick={deposit}>
+              {busy === 'deposit' ? 'encrypting + depositing…' : (state?.round ?? 0n) === 0n ? '3. Deposit — starts when circle is full' : '3. Deposit (encrypted)'}
             </button>
             <button disabled={busy !== '' || !isLive()} onClick={settle}>
               {busy === 'settle' ? 'settling…' : '4. Settle round'}

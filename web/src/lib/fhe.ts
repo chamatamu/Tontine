@@ -10,6 +10,17 @@ import { ZamaSDK } from "@zama-fhe/sdk";
 import { web } from "@zama-fhe/sdk/web";
 import { createConfig } from "@zama-fhe/sdk/ethers";
 
+// The stable preset lacked this field (wired upstream in zama-ai/sdk#1020,
+// after 3.10.0). Address verified on-chain: getVersion() = "ProtocolConfig v0.2.0".
+const BSC_PROTOCOL_CONFIG = "0xC320dd3d4e15D8E4c20dff42fE09Aa936A88b3ED" as `0x${string}`;
+
+// Required when overriding the chain object: the preset's network URL keeps the
+// same value, so only the ProtocolConfig field changes.
+const bscTestnetPatched = {
+  ...bscTestnet,
+  protocolConfigContractAddress: BSC_PROTOCOL_CONFIG,
+};
+
 let sdkPromise: Promise<ZamaSDK> | null = null;
 
 /** Init the SDK once per page load. `ethereum` = window.ethereum (EIP-1193). */
@@ -18,7 +29,7 @@ export async function initZamaSdk(ethereum?: any): Promise<ZamaSDK> {
   if (!ethereum) throw new Error("No wallet provider (window.ethereum) found");
 
   const config = createConfig({
-    chains: [bscTestnet],
+    chains: [bscTestnetPatched],
     ethereum,                       // EIP-1193 (window.ethereum)
     relayers: { [bscTestnet.id]: web() },
   });
