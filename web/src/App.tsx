@@ -59,6 +59,7 @@ export default function App() {
       // client-side encryption: chain never sees the plaintext amount
       const { encAmount, inputProof } = await encryptDeposit(
         amount, CONFIG.tontineAddress, await signer.getAddress(),
+        (window as any).ethereum,
       );
       await (await c.deposit(encAmount, inputProof)).wait();
       await loadState(p);

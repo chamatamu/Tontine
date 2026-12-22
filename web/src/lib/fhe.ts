@@ -1,69 +1,51 @@
-import type { FhevmInstance } from "fhevmjs";
-import { createInstance } from "fhevmjs";
+/**
+ * Zama SDK v3 integration (docs.zama.org/protocol/sdk — the SDK the hackathon
+ * track links to). Client-side encryption only: the plaintext deposit amount
+ * never leaves the browser. Chain preset `bscTestnet` (from @zama-fhe/sdk)
+ * points at the Zama coprocessor on BSC testnet — the same ACL/KMS addresses
+ * the contracts are compiled against.
+ */
+import { bscTestnet } from "@zama-fhe/sdk/chains";
+import { ZamaSDK } from "@zama-fhe/sdk";
+import { web } from "@zama-fhe/sdk/web";
+import { createConfig } from "@zama-fhe/sdk/ethers";
 
-// Zama coprocessor deployment for the target network.
-// These land in .env when contracts are deployed; until then the UI runs in
-// demo mode (onchain calls are wired, encryption stays client-side).
-const CFG = {
-  chainId: Number(import.meta.env.VITE_CHAIN_ID ?? 97),
-  gatewayUrl: import.meta.env.VITE_GATEWAY_URL ?? "",
-  kmsContractAddress: import.meta.env.VITE_KMS_ADDRESS ?? "",
-  aclContractAddress: import.meta.env.VITE_ACL_ADDRESS ?? "",
-};
+let sdkPromise: Promise<ZamaSDK> | null = null;
 
-export const fheConfigured = () => !!(CFG.kmsContractAddress && CFG.aclContractAddress);
+/** Init the SDK once per page load. `ethereum` = window.ethereum (EIP-1193). */
+export async function initZamaSdk(ethereum?: any): Promise<ZamaSDK> {
+  if (sdkPromise) return sdkPromise;
+  if (!ethereum) throw new Error("No wallet provider (window.ethereum) found");
 
-let fhevmInstance: FhevmInstance | null = null;
-let initPromise: Promise<FhevmInstance> | null = null;
-
-/** Minimal EIP-1193 adapter over an ethers BrowserProvider. */
-function asEip1193(provider: any) {
-  return {
-    request: async (req: { method: string; params?: any[] }) =>
-      provider.send(req.method, req.params ?? []),
-  };
-}
-
-export async function initFhevm(provider?: any): Promise<FhevmInstance> {
-  if (fhevmInstance) return fhevmInstance;
-  if (initPromise) return initPromise;
-  if (!fheConfigured()) {
-    throw new Error(
-      "FHE not configured — set VITE_KMS_ADDRESS / VITE_ACL_ADDRESS after contract deployment."
-    );
-  }
-  const args: Record<string, unknown> = {
-    chainId: CFG.chainId,
-    kmsContractAddress: CFG.kmsContractAddress,
-    aclContractAddress: CFG.aclContractAddress,
-    gatewayUrl: CFG.gatewayUrl || undefined,
-  };
-  if (provider) args.network = asEip1193(provider);
-  initPromise = createInstance(args as any).then((inst) => {
-    fhevmInstance = inst;
-    return inst;
+  const config = createConfig({
+    chains: [bscTestnet],
+    ethereum,                       // EIP-1193 (window.ethereum)
+    relayers: { [bscTestnet.id]: web() },
   });
-  return initPromise;
+  sdkPromise = Promise.resolve(new ZamaSDK(config));
+  return sdkPromise;
 }
 
 /**
- * Client-side encryption: the plaintext amount never leaves the browser.
- * Returns ciphertext handle + Zama input proof for the contract call.
+ * Client-side encryption of the deposit amount.
+ * Returns (ciphertext, proof) ready for TontineCircle.deposit(bytes32, bytes).
  */
 export async function encryptDeposit(
   amount: bigint,
   contractAddress: string,
   userAddress: string,
-  provider?: any
-): Promise<{ encAmount: string; inputProof: string }> {
-  const instance = await initFhevm(provider);
-  const enc = instance.createEncryptedInput(contractAddress, userAddress);
-  enc.add64(amount);
-  const result = await enc.encrypt();
-  const toHex = (b: Uint8Array) =>
-    Array.from(b).map((x) => x.toString(16).padStart(2, "0")).join("");
+  ethereum?: any
+): Promise<{ encAmount: string; inputProof: unknown }> {
+  const sdk = await initZamaSdk(ethereum);
+  const { encryptedValues, inputProof } = await sdk.encrypt({
+    values: [{ value: amount, type: "euint64" }],
+    contractAddress: contractAddress as `0x${string}`,
+    userAddress: userAddress as `0x${string}`,
+  });
   return {
-    encAmount: "0x" + toHex(result.handles[0]),
-    inputProof: "0x" + toHex(result.inputProof),
+    encAmount: encryptedValues[0] as string,
+    inputProof,
   };
 }
+
+export { bscTestnet };

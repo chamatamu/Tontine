@@ -126,8 +126,8 @@ or a team.
 
 ## Tech stack
 
-- **Zama fhEVM** — `@fhevm/solidity` FHE library, ERC-7984 confidential token
-  standard, Relayer SDK (client-side encryption)
+- **Zama fhEVM** — `@fhevm/solidity` FHE library + ERC-7984 confidential
+  token standard (contracts), `@zama-fhe/sdk` client-side encryption (web)
 - **Solidity 0.8.27** + Foundry (soldeer dependencies, FHE runs in-test)
 - **Chainlink VRF V2** — winner selection on BNB Chain
 - **BNB Smart Chain testnet** — deployment target
