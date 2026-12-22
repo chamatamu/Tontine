@@ -20,13 +20,62 @@ export default function App() {
     () => new ethers.BrowserProvider((window as any).ethereum), []
   );
 
+  // Wallet extensions inject `window.ethereum` asynchronously — a page opened
+  // before injection sees null. Ask for EIP-6963 providers, then poll briefly.
+  const waitWallet = (): Promise<any> => {
+    const eth = (window as any).ethereum;
+    if (eth) return Promise.resolve(eth);
+    return new Promise((resolve, reject) => {
+      let done = false;
+      const finish = (p: any) => {
+        if (done) return;
+        done = true;
+        window.removeEventListener('eip6963:announceProvider', onAnnounce);
+        resolve(p);
+      };
+      const onAnnounce = (e: any) => finish(e.detail?.provider || e.provider);
+      window.addEventListener('eip6963:announceProvider', onAnnounce);
+      window.dispatchEvent(new Event('eip6963:requestProvider'));
+      setTimeout(() => {
+        const late = (window as any).ethereum;
+        if (late) finish(late);
+        else {
+          done = true;
+          window.removeEventListener('eip6963:announceProvider', onAnnounce);
+          reject(new Error('No wallet extension found. Install MetaMask (https://metamask.io) and reload this page.'));
+        }
+      }, 1500);
+    });
+  };
+
+  // All contract calls are on BSC testnet — prompt a switch if the wallet sits elsewhere.
+  const ensureChain = async (p: ethers.BrowserProvider) => {
+    const net = await p.getNetwork();
+    if (net.chainId === 97n) return;
+    try {
+      await p.send('wallet_switchEthereumChain', [{ chainId: '0x61' }]);
+    } catch (e: any) {
+      if (e?.code === 4902 || e?.data?.originalError?.code === 4902) {
+        await p.send('wallet_addEthereumChain', [{
+          chainId: '0x61',
+          chainName: 'BNB Smart Chain Testnet',
+          nativeCurrency: { name: 'tBNB', symbol: 'tBNB', decimals: 18 },
+          rpcUrls: ['https://bsc-testnet-rpc.publicnode.com'],
+          blockExplorerUrls: ['https://testnet.bscscan.com'],
+        }]);
+      } else throw e;
+    }
+  };
+
   const connect = async () => {
     try {
-      const p = provider();
+      const eth = await waitWallet();
+      const p = new ethers.BrowserProvider(eth);
+      await ensureChain(p);
       const accounts = await p.send('eth_requestAccounts', []);
       setAddr(accounts[0]);
       await loadState(p);
-    } catch (e: any) { setError(e.message); }
+    } catch (e: any) { setError(e?.message || String(e)); }
   };
 
   const loadState = async (p?: ethers.BrowserProvider) => {
@@ -114,6 +163,8 @@ export default function App() {
   };
 
   useEffect(() => {
+    // Silent auto-connect only when a wallet is already injected; the explicit
+    // Connect button surfaces the "no wallet" guidance otherwise.
     if ((window as any).ethereum) connect();
   }, []);
 
