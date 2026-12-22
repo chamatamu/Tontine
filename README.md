@@ -115,17 +115,17 @@ production uses a Chainlink VRF adapter.
 
 ## Architecture
 
-```
-Web app (Next.js + embedded wallet)
-   ↓ client-side encryption (Zama Relayer SDK)
-TontineCircle (BSC)
-   ↓ ERC-7984 confidential transfers (ciphertext only)
-Circle funds — contract-held, zero admin power
-   ↓ settleRound
-IWinnerPicker → Chainlink VRF V2 (BNB Chain)
-   ↓
-Winner receives encrypted pot → decrypts with own key
-```
+Setiap komponen mengerjakan satu tugas lalu meneruskan hasilnya ke komponen berikutnya:
+
+| # | Komponen | Tugas | Diterima dari | Diteruskan ke | Data yang mengalir |
+|---|----------|-------|---------------|---------------|--------------------|
+| 1 | **Web app** (Next.js + embedded wallet) | Onboarding user tanpa seed phrase; buat wallet pseudonymous per circle | User (browser) | Relayer SDK | Identitas, pilihan circle, perintah deposit |
+| 2 | **Zama Relayer SDK** (client-side encryption) | Enkripsi nominal deposit jadi ciphertext sebelum keluar dari perangkat user | Web app (#1) | TontineCircle (#3) | `externalEuint64` + input proof (nominal tak terbaca chain) |
+| 3 | **TontineCircle** (BSC) | Kunci uang semua member; terima deposit confidential; jalankan round | Relayer SDK (#2) | IWinnerPicker (#4) | Saldo pot terenkripsi (`encPotOf`), daftar member eligible |
+| 4 | **IWinnerPicker → Chainlink VRF V2** | Minta angka acak terverifikasi; pilih pemenang di antara eligible | TontineCircle (#3) | TontineCircle (#3, callback) | `requestRandomWords` → `fulfillRandomWords` (indeks pemenang) |
+| 5 | **Circle funds → winner** | Transfer pot (ciphertext) + beri ACL dekrip ke pemenang | VRF callback (#4) | Winner | Payout terenkripsi; hanya pemenang yang bisa membukanya |
+
+Alur lengkapnya: **(1) Web app → (2) Enkripsi → (3) Kontrak menyimpan → (4) VRF memilih → (5) Kontrak membayar pemenang** — tidak ada satu langkah pun yang butuh kepercayaan ke manusia atau tim.
 
 ## Roadmap
 
