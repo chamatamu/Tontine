@@ -64,8 +64,9 @@ FOR EACH ROUND r = 1..N:
 NEXT ROUND — until every member has won exactly once
 ```
 
-The user experience is deliberately identical to a WhatsApp-group arisan —
-except the "organizer" is a smart contract and the cash box is encrypted.
+The user experience is deliberately identical to a WhatsApp-group savings
+circle — except the "organizer" is a smart contract and the cash box is
+encrypted.
 
 ## Privacy model
 
@@ -87,8 +88,9 @@ except the "organizer" is a smart contract and the cash box is encrypted.
   [DESIGN.md](DESIGN.md).
 - The pot's *size* is inferable by insiders (they know N × A); privacy here
   protects against chain observers, not circle members.
-- Winner selection in the current build uses a picker stub; the Chainlink VRF
-  adapter for BNB Chain is the next milestone before mainnet claims.
+- The Chainlink VRF adapter (`VrfWinnerPicker`) is built and tested against a
+  mock coordinator; wiring it to a funded BNB Chain subscription at deploy
+  time is the remaining step.
 
 ## Contract interface
 
@@ -97,47 +99,51 @@ except the "organizer" is a smart contract and the cash box is encrypted.
 | `TontineCircle(asset, amount, period, memberCount, picker)` | creator | Deploy a circle with fixed rules |
 | `join()` | members | Fill the circle; starts round 1 when full |
 | `deposit(encAmount, proof)` | members | Pay this round's contribution (confidential) |
-| `settleRound(round)` | anyone | After full payment or past deadline: kick defaulters, pick winner, release pot |
+| `settleRound(round)` | anyone | Kick defaulters past the deadline, then request the winner from the picker |
+| `receiveWinner(round, index)` | picker only | Completes settlement: clamps the VRF word, releases the encrypted pot |
 | `winnerOf(round)` / `hasWon(addr)` / `kicked(addr)` | anyone | Public circle state (no amounts) |
 
-Randomness is pluggable via `IWinnerPicker` — tests use a deterministic stub,
-production uses a Chainlink VRF adapter.
+Randomness is pluggable via `IWinnerPicker` — a two-phase request/fulfill
+handshake. Tests use deterministic stubs; production uses the Chainlink VRF
+adapter (`VrfWinnerPicker`).
+
+## Architecture
+
+Each component does one job and hands its output to the next:
+
+| # | Component | Job | Receives from | Hands off to | Data flowing |
+|---|-----------|-----|---------------|--------------|--------------|
+| 1 | **Web app** (Next.js + embedded wallet) | Onboarding without seed phrases; creates a pseudonymous wallet per circle | User (browser) | Relayer SDK | Identity, circle choice, deposit intents |
+| 2 | **Zama Relayer SDK** (client-side encryption) | Encrypts the deposit amount into ciphertext before it leaves the user's device | Web app (#1) | TontineCircle (#3) | `externalEuint64` + input proof (unreadable to the chain) |
+| 3 | **TontineCircle** (BSC) | Custodies all member funds; accepts confidential deposits; runs rounds | Relayer SDK (#2) | IWinnerPicker (#4) | Encrypted pot balance (`encPotOf`), eligible member list |
+| 4 | **IWinnerPicker → Chainlink VRF V2** | Receives the randomness request (`requestWinner`), forwards it to the Chainlink coordinator | TontineCircle (#3) | VRF Coordinator | `requestRandomWords` + LINK subscription |
+| 5 | **VRF Coordinator → callback** | Returns verified randomness via `rawFulfillRandomWords` → adapter → `TontineCircle.receiveWinner` (modulo-clamped) | VRF Coordinator | TontineCircle (#3) | Verified random `winnerIndex` |
+| 6 | **Circle funds → winner** | Transfers the pot (ciphertext) and grants decrypt ACL to the winner | VRF callback (#4) | Winner | Encrypted payout; only the winner can open it |
+
+Full flow: **(1) Web app → (2) Encryption → (3) Contract custodies → (4) VRF
+selects → (5) Contract pays the winner** — no step requires trust in a human
+or a team.
 
 ## Tech stack
 
 - **Zama fhEVM** — `@fhevm/solidity` FHE library, ERC-7984 confidential token
   standard, Relayer SDK (client-side encryption)
 - **Solidity 0.8.27** + Foundry (soldeer dependencies, FHE runs in-test)
-- **Chainlink VRF V2** — winner selection on BNB Chain (adapter in progress)
+- **Chainlink VRF V2** — winner selection on BNB Chain
 - **BNB Smart Chain testnet** — deployment target
-- **17 tests** covering the full lifecycle, GitHub Actions CI, verified via a
-  fresh-clone build
-
-## Architecture
-
-Setiap komponen mengerjakan satu tugas lalu meneruskan hasilnya ke komponen berikutnya:
-
-| # | Komponen | Tugas | Diterima dari | Diteruskan ke | Data yang mengalir |
-|---|----------|-------|---------------|---------------|--------------------|
-| 1 | **Web app** (Next.js + embedded wallet) | Onboarding user tanpa seed phrase; buat wallet pseudonymous per circle | User (browser) | Relayer SDK | Identitas, pilihan circle, perintah deposit |
-| 2 | **Zama Relayer SDK** (client-side encryption) | Enkripsi nominal deposit jadi ciphertext sebelum keluar dari perangkat user | Web app (#1) | TontineCircle (#3) | `externalEuint64` + input proof (nominal tak terbaca chain) |
-| 3 | **TontineCircle** (BSC) | Kunci uang semua member; terima deposit confidential; jalankan round | Relayer SDK (#2) | IWinnerPicker (#4) | Saldo pot terenkripsi (`encPotOf`), daftar member eligible |
-| 4 | **IWinnerPicker → Chainlink VRF V2** | Terima permintaan angka acak (`requestWinner`), teruskan ke koordinator Chainlink | TontineCircle (#3) | VRF Coordinator | `requestRandomWords` + subscription LINK |
-| 5 | **VRF Coordinator → callback** | Kirim angka acak terverifikasi kembali via `rawFulfillRandomWords` → adapter → `TontineCircle.receiveWinner` (clamp modulo kandidat) | VRF Coordinator | TontineCircle (#3) | `winnerIndex` acak terverifikasi |
-| 6 | **Circle funds → winner** | Transfer pot (ciphertext) + beri ACL dekrip ke pemenang | VRF callback (#4) | Winner | Payout terenkripsi; hanya pemenang yang bisa membukanya |
-
-Alur lengkapnya: **(1) Web app → (2) Enkripsi → (3) Kontrak menyimpan → (4) VRF memilih → (5) Kontrak membayar pemenang** — tidak ada satu langkah pun yang butuh kepercayaan ke manusia atau tim.
+- **23 tests** (14 unit + 8 VRF end-to-end + 1 fuzz invariant suite), GitHub
+  Actions CI, verified via a fresh-clone build
 
 ## Roadmap
 
 Done:
 - [x] Core contract: encrypted deposits, rule enforcement, rounds, kicks
-- [x] 17 tests green, fresh-clone verified
-- [x] Pluggable winner-picker architecture
+- [x] Two-phase winner selection (`IWinnerPicker` request/fulfill handshake)
+- [x] Chainlink VRF V2 adapter (`VrfWinnerPicker`) — tested end-to-end against a mock coordinator
+- [x] 23 tests green + fuzz invariant suite (winner uniqueness, no stranded funds)
 - [x] Security review pass (second-opinion LLM review, all findings triaged)
 
 Next up (honest about what's not built yet):
-- [x] Chainlink VRF V2 adapter (`VrfWinnerPicker`) — two-phase request/fulfill handshake, tested end-to-end against a mock coordinator
 - [ ] BSC testnet deployment + Sourcify verification (adapter needs a funded Chainlink subscription)
 - [ ] Web app with embedded wallet (email/social login — no seed phrase)
 - [ ] Demo video
@@ -154,16 +160,17 @@ forge install OpenZeppelin/openzeppelin-contracts --no-commit
 forge test
 ```
 
-Try the live bot-style demo and the deployed testnet instance — links added
-here as they ship.
+Live demo and testnet deployment links land here as they ship.
 
 ## Privacy disclaimer
 
 Tontine is a hackathon build. The confidential layer is real (Zama FHE on
-BSC), but the current implementation runs against testnet mocks and a stub
-randomness source. Wrapping tokens into the confidential standard is a public
-onchain event. Tontine hides contribution amounts and member identity from
-chain observers — it does not hide the circle's existence or its rules.
+BSC), and the VRF adapter is tested against a mock coordinator — the current
+implementation still runs against testnet mocks, and the Chainlink
+subscription wiring is pending. Wrapping tokens into the confidential
+standard is a public onchain event. Tontine hides contribution amounts and
+member identity from chain observers — it does not hide the circle's
+existence or its rules.
 
 ## License
 
