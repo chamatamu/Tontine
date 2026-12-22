@@ -1,61 +1,173 @@
 # Tontine
 
-**Trustless rotating savings circles on BNB Chain.** The pot is held by a smart
-contract — never a human — contributions are **fully encrypted** (Zama FHE /
-ERC-7984), and each round's winner is selected by verifiable randomness.
+<p align="center">
+  <em>Trustless rotating savings circles on BNB Chain — the pot is held by a<br>smart contract, contributions are encrypted, and winners are picked by verifiable randomness.</em>
+</p>
 
-Built for the **BNB Privacy Hackathon 2026 → Zama track (Confidential Onchain
-Finance)**.
+---
 
-## The product
+## The problem
 
-Rotating savings circles (tontine / susu / arisan / cundina / hui) are used by
-**1B+ people weekly**. The classic failure modes are always the same: the
-organizer holds the money, keeps the ledger, and can run away with it.
+Rotating savings circles — **tontine** in francophone Africa, **susu/ajo** in West
+Africa, **cundina/tanda** in Latin America, **hui** in East Asia, **gamaiya** in
+the Middle East, **arisan** in Indonesia — are one of the world's oldest and most
+widely used financial tools. An estimated **1 billion+ people** participate in
+one every week.
 
-Tontine removes the trusted party:
+They all share the same three failure modes:
 
-- **Contract holds the pot.** No admin, no withdrawal key, nothing to drain.
-- **Contributions are encrypted end-to-end.** The chain only sees ciphertext;
-  even wrong-sized contributions are homomorphically zeroed out of the pot.
-- **Winner selection is verifiable.** A pluggable picker (Chainlink VRF in
-  production, deterministic stub in tests) chooses among eligible members;
-  the circle bounds-checks the result.
-- **Defaulting is enforced, not negotiated.** Miss a round after the deadline
-  and you are kicked at settlement — your deposits are forfeited, the circle
-  continues without you.
+| Failure | Consequence |
+|---|---|
+| The organizer holds the cash | One person can run away with the entire pot |
+| The ledger is a notebook or spreadsheet | Records get lost, disputed, or manipulated |
+| Turn order is decided by the organizer | Favoritism, and no way to prove fairness |
 
-## Contract
+Digital versions exist, but they still keep the money inside a company's bank
+account — you trust the company instead of the organizer.
 
-`src/TontineCircle.sol` — lifecycle: `join` → per-round `deposit` (confidential
-ERC-7984 transfer, amount verified homomorphically via `FHE.eq` + `FHE.select`)
-→ `settleRound` (auto-kick past the deadline, VRF winner, encrypted pot payout).
+## The solution
 
-Privacy model and honest limitations are documented in [DESIGN.md](DESIGN.md).
+Tontine moves the whole circle onchain:
 
-## Build & test
+- **The contract holds the pot.** There is no admin key, no withdrawal
+  function, nothing to drain. Funds only ever move to a round's winner.
+- **Contributions are encrypted end-to-end.** Deposits use ERC-7984
+  confidential transfers (Zama FHE). The chain only ever sees ciphertext —
+  not who paid how much.
+- **Wrong-sized contributions are rejected mathematically.** Each deposit is
+  compared homomorphically against the circle rule (`FHE.eq` + `FHE.select`):
+  a contribution that doesn't match contributes zero to the pot.
+- **Winner selection is verifiable randomness.** A pluggable picker
+  (Chainlink VRF in production) chooses among members who haven't won yet —
+  the circle bounds-checks the result, so the picker cannot cheat.
+- **Defaulting is enforced, not negotiated.** Miss a round past the deadline
+  and you are kicked at settlement: your deposits are forfeited, the circle
+  continues with the remaining members.
 
-Requires [Foundry](https://getfoundry.sh) (tested with 1.5.x).
+## How it works
+
+```
+Creator opens a circle        N members, per-period amount A, period length P
+        ↓
+Members join via invite link  (per-circle pseudonymous wallet — fresh keys)
+        ↓
+FOR EACH ROUND r = 1..N:
+  every member deposits A     (ERC-7984 confidential transfer — encrypted)
+        ↓
+  pot = encrypted sum of      (FHE.add accumulator; wrong amounts → zeroed)
+  valid contributions
+        ↓
+  VRF picks the winner        (uniform among members who haven't won yet)
+        ↓
+  pot transfers to winner     (encrypted payout; only the winner can decrypt)
+        ↓
+NEXT ROUND — until every member has won exactly once
+```
+
+The user experience is deliberately identical to a WhatsApp-group arisan —
+except the "organizer" is a smart contract and the cash box is encrypted.
+
+## Privacy model
+
+| What's hidden | How |
+|---|---|
+| Contribution amounts | ERC-7984 encrypted transfers — the chain sees ciphertext |
+| Wrong contributions | Homomorphically zeroed (`FHE.eq` + `FHE.select`) — never revealed |
+| The pot, until payout | Encrypted accumulator (`encPotOf`); only the round's winner gets ACL to decrypt their payout |
+| Member identity | App generates a fresh pseudonymous wallet per circle — accounts are unlinkable across circles |
+
+**Honest limitations (we're transparent about these):**
+
+- Wrapping/unwrapping between regular USDC and the confidential token are
+  public onchain events and may be correlatable — a documented property of
+  the ERC-7984 model.
+- A member who deposits a wrong amount is still marked "paid" (they can win a
+  short pot); the deposit is forfeited but full prevention needs an async
+  KMS-decrypt verification pass — the production path, documented in
+  [DESIGN.md](DESIGN.md).
+- The pot's *size* is inferable by insiders (they know N × A); privacy here
+  protects against chain observers, not circle members.
+- Winner selection in the current build uses a picker stub; the Chainlink VRF
+  adapter for BNB Chain is the next milestone before mainnet claims.
+
+## Contract interface
+
+| Function | Who | What it does |
+|---|---|---|
+| `TontineCircle(asset, amount, period, memberCount, picker)` | creator | Deploy a circle with fixed rules |
+| `join()` | members | Fill the circle; starts round 1 when full |
+| `deposit(encAmount, proof)` | members | Pay this round's contribution (confidential) |
+| `settleRound(round)` | anyone | After full payment or past deadline: kick defaulters, pick winner, release pot |
+| `winnerOf(round)` / `hasWon(addr)` / `kicked(addr)` | anyone | Public circle state (no amounts) |
+
+Randomness is pluggable via `IWinnerPicker` — tests use a deterministic stub,
+production uses a Chainlink VRF adapter.
+
+## Tech stack
+
+- **Zama fhEVM** — `@fhevm/solidity` FHE library, ERC-7984 confidential token
+  standard, Relayer SDK (client-side encryption)
+- **Solidity 0.8.27** + Foundry (soldeer dependencies, FHE runs in-test)
+- **Chainlink VRF V2** — winner selection on BNB Chain (adapter in progress)
+- **BNB Smart Chain testnet** — deployment target
+- **17 tests** covering the full lifecycle, GitHub Actions CI, verified via a
+  fresh-clone build
+
+## Architecture
+
+```
+Web app (Next.js + embedded wallet)
+   ↓ client-side encryption (Zama Relayer SDK)
+TontineCircle (BSC)
+   ↓ ERC-7984 confidential transfers (ciphertext only)
+Circle funds — contract-held, zero admin power
+   ↓ settleRound
+IWinnerPicker → Chainlink VRF V2 (BNB Chain)
+   ↓
+Winner receives encrypted pot → decrypts with own key
+```
+
+## Roadmap
+
+Done:
+- [x] Core contract: encrypted deposits, rule enforcement, rounds, kicks
+- [x] 17 tests green, fresh-clone verified
+- [x] Pluggable winner-picker architecture
+- [x] Security review pass (second-opinion LLM review, all findings triaged)
+
+Next up (honest about what's not built yet):
+- [ ] Chainlink VRF adapter for BNB Chain (replacing the test stub)
+- [ ] BSC testnet deployment + Sourcify verification
+- [ ] Web app with embedded wallet (email/social login — no seed phrase)
+- [ ] Demo video
+- [ ] Async KMS-verification pass for deposit amounts (closes the
+      "wrong-size contribution counts as paid" limitation)
+
+## Getting started
 
 ```bash
-forge soldeer install                                        # fhevm deps
+git clone https://github.com/chamatamu/Tontine.git
+cd Tontine
+forge soldeer install
 forge install OpenZeppelin/openzeppelin-contracts --no-commit
-forge test                                                   # FHE runs in-test
+forge test
 ```
 
-17 tests cover the full lifecycle: creation, membership, encrypted deposits,
-rule enforcement, deadline kicks, winner selection, pot payouts, and
-redeposit-by-kicked-member rejection.
+Try the live bot-style demo and the deployed testnet instance — links added
+here as they ship.
 
-## Deploy
+## Privacy disclaimer
 
-```bash
-forge script script/Deploy.s.sol --rpc-url $BSC_TESTNET_RPC --broadcast
-```
-
-Testnet deployments and the demo app land here before the submission deadline
-(Jan 15, 2027).
+Tontine is a hackathon build. The confidential layer is real (Zama FHE on
+BSC), but the current implementation runs against testnet mocks and a stub
+randomness source. Wrapping tokens into the confidential standard is a public
+onchain event. Tontine hides contribution amounts and member identity from
+chain observers — it does not hide the circle's existence or its rules.
 
 ## License
 
 MIT
+
+## Built for
+
+BNB Privacy Hackathon 2026 → [HackQuest](https://www.hackquest.io/hackathons/BNB-Privacy-Hackathon) → Zama — Confidential Onchain Finance
