@@ -12,8 +12,8 @@ const env = (k: string) => (import.meta as any).env?.[k] as string | undefined;
 
 export const CONFIG = {
   // Demo circle (SequentialPicker) — fully playable without LINK
-  tontineAddress: (env('VITE_TONTINE_ADDRESS') || '0x4fa2d67f4f1378f06da43f9488bc718e175a20cc'),
-  pickerAddress: (env('VITE_SEQUENTIAL_PICKER') || '0x180f9e2c6c625753640af7d0d96155c574cefdac'),
+  tontineAddress: (env('VITE_TONTINE_ADDRESS') || '0x020b7a99e6fa4dd7e98fffd55aaa811377431c37'),
+  pickerAddress: (env('VITE_SEQUENTIAL_PICKER') || '0x0fbb32b1c435990365d1a9d756246f0c588c6e4e'),
   // VRF circle (settle needs a funded Chainlink subscription — subId 3586)
   vrfTontineAddress: (env('VITE_VRF_TONTINE_ADDRESS') || '0xdb4b2c8fcbe4daa36160cd8611608ae892564eab'),
   vrfAdapter: (env('VITE_VRF_ADAPTER') || '0xda8f14456743ced1afe0b286e267b5e6453b83c8'),

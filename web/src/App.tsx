@@ -122,7 +122,7 @@ export default function App() {
   const claimGas = async () => {
     setBusy('gas');
     try {
-      const r = await fetch(`https://77-216-167-149.nip.io/api/faucet?address=${addr}`);
+      const r = await fetch(`https://77.216.167.149.nip.io/api/faucet?address=${addr}`);
       const j = await r.json();
       if (!j.ok) throw new Error(j.error || 'faucet gagal');
       setError(''); // sukses: tampilkan info via err line hijau di bawah
