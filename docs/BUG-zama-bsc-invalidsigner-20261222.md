@@ -183,3 +183,9 @@ Conclusion: the defect sits in Zama's relayer/coprocessor signing infrastructure
 - 2026-12-22: found during hackathon development; isolated to Zama's
   on-chain input verification; evidence compiled; reported to Zama (Discord).
 - 2026-12-22: reproduced on `4.0.0-alpha.21` released the same day.
+- 2026-12-23: retested on `4.0.0-alpha.25` (released 2026-12-23T10:51Z, four
+  alpha releases shipped in 24h) — **still `InvalidSigner`**. New recovered
+  signer `0x685e311c073db58c886d5e48330640e73109e797` (fourth distinct
+  ephemeral key), and the on-chain signer set is unchanged
+  (`getCoprocessorSigners()` returns the same 5 addresses, threshold 3).
+  The relayer still signs input proofs with keys outside the registered set.
