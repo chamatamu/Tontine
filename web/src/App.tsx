@@ -118,6 +118,20 @@ export default function App() {
     setBusy('');
   };
 
+  // Testnet gas dari faucet kami (0.001 tBNB, 1 klaim / address / 6 jam).
+  const claimGas = async () => {
+    setBusy('gas');
+    try {
+      const r = await fetch(`https://77-216-167-149.nip.io/api/faucet?address=${addr}`);
+      const j = await r.json();
+      if (!j.ok) throw new Error(j.error || 'faucet gagal');
+      setError(''); // sukses: tampilkan info via err line hijau di bawah
+      alert(`0.001 tBNB terkirim! tx: ${j.txHash}`);
+      await loadState();
+    } catch (e: any) { setError(`Faucet: ${e.message}`); }
+    setBusy('');
+  };
+
   const deposit = async () => {
     setBusy('deposit');
     try {
@@ -212,6 +226,9 @@ export default function App() {
           <div className="actions">
             <button disabled={busy !== ''} onClick={wrap}>
               {busy === 'wrap' ? 'wrapping…' : '1. Get demo cUSDC'}
+            </button>
+            <button disabled={busy !== ''} onClick={claimGas} title="Butuh gas? Klaim 0.001 tBNB gratis (1x per 6 jam)">
+              {busy === 'gas' ? 'claiming gas…' : '⛽ Get test gas (tBNB)'}
             </button>
             <button disabled={busy !== '' || !isLive()} onClick={join}>
               {busy === 'join' ? 'joining…' : '2. Join'}
