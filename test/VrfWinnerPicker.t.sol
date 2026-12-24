@@ -7,6 +7,8 @@ import {TontineCircle} from "../src/TontineCircle.sol";
 import {VrfWinnerPicker, IVRFCoordinatorV2} from "../src/VrfWinnerPicker.sol";
 import {Mock7984, MockVRFCoordinator} from "./mocks/Mocks.sol";
 import {IERC7984} from "../src/IERC7984.sol";
+import {LibFhevmCoprocessorConfig, CoprocessorConfig} from "@fhevm/forge/_host/shared/LibFhevmCoprocessorConfig.sol";
+import {Plaintexts} from "@fhevm/forge/LibPlaintexts.sol";
 
 /// @notice End-to-end tests for the two-phase VRF flow: settleRound requests
 ///         randomness, the coordinator fulfills, receiveWinner pays out —
@@ -27,6 +29,16 @@ contract VrfWinnerPickerTest is TestFhevm {
 
     function setUp() public override {
         super.setUp();
+
+        // Coprocessor config untuk test contract (FHE.toBytes32 dkk. dari test
+        // membaca config PEMANGGIL; tanpa ini ACL = 0x0 → call ke address nol).
+        (bool ok, bytes memory ret) = address(fhevm).staticcall(
+            abi.encodeWithSignature("resolveStack(address)", address(0)));
+        require(ok, "resolveStack failed");
+        (address acl, address exec, address kmsV, address iv, , , ) =
+            abi.decode(ret, (address, address, address, address, address, bool, bool));
+        LibFhevmCoprocessorConfig.setCoprocessor(
+            CoprocessorConfig({ACLAddress: acl, CoprocessorAddress: exec, KMSVerifierAddress: kmsV}));
 
         asset = new Mock7984();
         asset.setPotFallback(POT);
@@ -57,6 +69,7 @@ contract VrfWinnerPickerTest is TestFhevm {
         }
     }
 
+
     function _depositAs(uint256 i) internal {
         (externalEuint64 enc, bytes memory proof) = encryptUint64(AMOUNT, address(circle), memberAccounts[i].addr);
         asset.registerClear(externalEuint64.unwrap(enc), AMOUNT);
@@ -65,10 +78,25 @@ contract VrfWinnerPickerTest is TestFhevm {
     }
 
     function _payAllRound(uint256 round) internal {
-        for (uint256 i = 0; i < N; i++) {
+        for (uint256 i = 0; i < members.length; i++) {
             _depositAs(i);
         }
+        _verifyAllRound(round);
         circle.settleRound(round);
+    }
+
+    function _verifyAllRound(uint256 round) internal {
+        for (uint256 i = 0; i < members.length; i++) {
+            _verifyOne(round, members[i]);
+        }
+    }
+
+    function _verifyOne(uint256 round, address member) internal {
+        if (!circle.hasPendingVerification(round, member)) return;
+        bytes32[] memory handles = new bytes32[](1);
+        handles[0] = FHE.toBytes32(circle.pendingExactOf(round, member));
+        (Plaintexts memory pt, bytes memory decryptionProof) = decryptPublicWithSignatures(handles);
+        circle.fulfillVerification(round, member, pt.abiEncoded(), decryptionProof);
     }
 
     // ------------------------------------------------------------- request

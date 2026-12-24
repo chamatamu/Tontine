@@ -54,6 +54,10 @@ contract TontineCircle is ZamaMultiChainConfig {
     bool public settled;
 
     mapping(uint256 round => euint64 encPot) public encPotOf;
+    mapping(uint256 round => mapping(address member => euint64 deposit)) public encDepositOf;
+    mapping(uint256 round => mapping(address member => ebool check)) public pendingExactOf;
+    mapping(uint256 round => mapping(address member => bool pending)) public hasPendingVerification;
+    mapping(uint256 round => uint256 outstanding) public verificationsOutstanding;
     mapping(uint256 round => mapping(address member => bool paid)) public paid;
     mapping(uint256 round => mapping(address member => bool defaulted)) public defaultedIn;
 
@@ -77,6 +81,7 @@ contract TontineCircle is ZamaMultiChainConfig {
     event WinnerSelectionRequested(uint256 indexed round, uint256 candidateCount);
     event RoundSettled(uint256 indexed round, address indexed winner, bool degenerate);
     event CircleCompleted();
+    event DepositVerified(uint256 indexed round, address indexed member, bool exact);
 
     error NotMember();
     error CircleFull();
@@ -90,6 +95,8 @@ contract TontineCircle is ZamaMultiChainConfig {
     error SettlementPending();
     error NotPicker();
     error RoundNotPending();
+    error NoPendingVerification();
+    error VerificationPending();
 
     modifier nonReentrant() {
         if (_locked == 1) revert ReentrantCall();
@@ -132,9 +139,14 @@ contract TontineCircle is ZamaMultiChainConfig {
     // --------------------------------------------------------------- deposits
 
     /// @notice Pay this round's contribution. `encAmount` is the client-side
-    ///         encryption of `perPeriodAmount`. A contribution that does not
-    ///         equal the circle rule is homomorphically zeroed: it is marked
-    ///         paid but contributes nothing to the pot (and is forfeited).
+    ///         encryption of `perPeriodAmount`. The contribution is checked
+    ///         asynchronously by the KMS (`fulfillVerification`): an
+    ///         exact-size deposit is confirmed as paid and funds the pot; a
+    ///         wrong-size deposit (over OR under the rule) is refunded in
+    ///         full and the member stays unpaid — free to re-deposit the
+    ///         exact rule, kickable at the deadline otherwise. Nothing can
+    ///         strand in the circle and nobody can buy a win with a smaller
+    ///         deposit.
     function deposit(externalEuint64 encAmount, bytes calldata inputProof) external nonReentrant {
         if (kicked[msg.sender]) revert Kicked();
         if (!isMember[msg.sender]) revert NotMember();
@@ -150,7 +162,7 @@ contract TontineCircle is ZamaMultiChainConfig {
         asset.confidentialTransferFrom(msg.sender, address(this), encAmount, inputProof);
 
         // Homomorphic rule enforcement: only exact-rule contributions enter
-        // the pot. A member cannot buy a win with a smaller deposit.
+        // the pot (checked again off-chain by the KMS before it can settle).
         euint64 val = FHE.fromExternal(encAmount, inputProof);
         ebool exact = FHE.eq(val, FHE.asEuint64(perPeriodAmount));
         euint64 valid = FHE.select(exact, val, FHE.asEuint64(0));
@@ -160,7 +172,51 @@ contract TontineCircle is ZamaMultiChainConfig {
         FHE.allowThis(pot);
         encPotOf[round] = pot;
 
+        // Queue the async KMS exactness check: remember the pulled amount for
+        // a possible full refund, and mark the exactness ciphertext publicly
+        // decryptable so a relayer can bring its KMS proof on-chain.
+        encDepositOf[round][msg.sender] = val;
+        FHE.allowThis(val);
+        ebool check = FHE.makePubliclyDecryptable(exact);
+        FHE.allowThis(check);
+        pendingExactOf[round][msg.sender] = check;
+        hasPendingVerification[round][msg.sender] = true;
+        verificationsOutstanding[round]++;
+
         emit Deposited(msg.sender, round);
+    }
+
+    /// @notice Relay the KMS decryption of a deposit's exactness check.
+    ///         Permissionless: anyone may relay — the KMS proof is verified
+    ///         on-chain (`checkSignatures`) before any effect. `clearValues`
+    ///         is `abi.encode(bool exact)`. Exact deposits are confirmed as
+    ///         paid; wrong-size ones are unmarked and refunded in full.
+    function fulfillVerification(uint256 round, address member, bytes calldata clearValues, bytes calldata decryptionProof)
+        external
+    {
+        ebool check = pendingExactOf[round][member];
+        bytes32 handle = FHE.toBytes32(check);
+        if (handle == bytes32(0) || !hasPendingVerification[round][member]) revert NoPendingVerification();
+
+        bytes32[] memory handles = new bytes32[](1);
+        handles[0] = handle;
+        FHE.checkSignatures(handles, clearValues, decryptionProof);
+        bool ok = abi.decode(clearValues, (bool));
+
+        pendingExactOf[round][member] = FHE.asEbool(false);
+        hasPendingVerification[round][member] = false;
+        verificationsOutstanding[round]--;
+
+        if (!ok) {
+            // Wrong size: the pot never accrued this deposit (valid was 0),
+            // so refunding the full pulled amount dilutes nobody.
+            paid[round][member] = false;
+            euint64 val = encDepositOf[round][member];
+            FHE.allow(val, member);
+            asset.confidentialTransfer(member, externalEuint64.wrap(FHE.toBytes32(val)), "");
+            encDepositOf[round][member] = FHE.asEuint64(0);
+        }
+        emit DepositVerified(round, member, ok);
     }
 
     // ----------------------------------------------------------------- settle
@@ -230,6 +286,9 @@ contract TontineCircle is ZamaMultiChainConfig {
         if (paidInRound != activeMembers && block.timestamp <= roundDeadline[round]) {
             revert RoundNotResolved();
         }
+        // Async KMS verification must complete first: a "paid" member could
+        // still turn out to have deposited a wrong-size amount (refundable).
+        if (verificationsOutstanding[round] != 0) revert VerificationPending();
 
         // Effects first: lock the round, then request randomness. The picker
         // calls back receiveWinner to finish the payout.

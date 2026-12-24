@@ -2,11 +2,13 @@
 pragma solidity ^0.8.27;
 
 import {TestFhevm} from "@fhevm/forge/TestFhevm.sol";
+import {Plaintexts} from "@fhevm/forge/LibPlaintexts.sol";
 import {FHE, euint64, externalEuint64} from "@fhevm/solidity/lib/FHE.sol";
 import {TontineCircle} from "../src/TontineCircle.sol";
 import {Mock7984, SequentialPicker} from "./mocks/Mocks.sol";
 import {IERC7984} from "../src/IERC7984.sol";
 import {IWinnerPicker} from "../src/TontineCircle.sol";
+import {LibFhevmCoprocessorConfig, CoprocessorConfig} from "@fhevm/forge/_host/shared/LibFhevmCoprocessorConfig.sol";
 
 contract TontineTest is TestFhevm {
     Mock7984 asset;
@@ -23,6 +25,17 @@ contract TontineTest is TestFhevm {
 
     function setUp() public override {
         super.setUp();
+
+        // FHE config untuk TEST CONTRACT: FHE.toBytes32/checkSignatures yang dipanggil dari test
+        // membaca CoprocessorConfig dari storage PEMANGGIL (ACL = 0x0 tanpa ini -> "call to
+        // non-contract 0x0"). Arahkan ke stack cleartext lokal yang dipakai suite ini.
+        (bool ok, bytes memory ret) = address(fhevm).staticcall(
+            abi.encodeWithSignature("resolveStack(address)", address(0)));
+        require(ok, "resolveStack failed");
+        (address acl, address exec, address kmsV, address iv, , , ) =
+            abi.decode(ret, (address, address, address, address, address, bool, bool));
+        LibFhevmCoprocessorConfig.setCoprocessor(
+            CoprocessorConfig({ACLAddress: acl, CoprocessorAddress: exec, KMSVerifierAddress: kmsV}));
 
         asset = new Mock7984();
         asset.setPotFallback(POT);
@@ -65,10 +78,28 @@ contract TontineTest is TestFhevm {
         }
     }
 
+    /// @dev Relay every outstanding KMS verification for `round`: build the
+    ///      decryption proof with the forge-fhevm cleartext stack and call
+    ///      fulfillVerification — exactly what a relayer does on a live chain.
+    function _verifyAllRound(uint256 round) internal {
+        for (uint256 i = 0; i < N; i++) {
+            _verifyOne(round, members[i]);
+        }
+    }
+
+    function _verifyOne(uint256 round, address member) internal {
+        if (!circle.hasPendingVerification(round, member)) return;
+        bytes32[] memory handles = new bytes32[](1);
+        handles[0] = FHE.toBytes32(circle.pendingExactOf(round, member));
+        (Plaintexts memory pt, bytes memory decryptionProof) = decryptPublicWithSignatures(handles);
+        circle.fulfillVerification(round, member, pt.abiEncoded(), decryptionProof);
+    }
+
     function _runFullCircle() internal {
         _joinAll();
         for (uint256 round = 1; round <= N; round++) {
             _depositAllRound(round);
+            _verifyAllRound(round);
             circle.settleRound(round);
             picker.fulfillWinner(round);
         }
@@ -139,6 +170,7 @@ contract TontineTest is TestFhevm {
         _joinAll();
         _depositAs(0);
         _depositAs(1);
+        _verifyAllRound(1);
         // Before deadline: cannot resolve, nobody kicked yet.
         vm.expectRevert(TontineCircle.RoundNotResolved.selector);
         circle.settleRound(1);
@@ -146,6 +178,7 @@ contract TontineTest is TestFhevm {
 
         // After deadline: settle kicks the 3 unpaid members, pays member 0.
         vm.warp(circle.roundDeadline(1) + 1);
+        _verifyAllRound(1);
         circle.settleRound(1);
         picker.fulfillWinner(1);
         assertTrue(circle.kicked(members[2]));
@@ -157,6 +190,7 @@ contract TontineTest is TestFhevm {
     function test_settleTwiceReverts() public {
         _joinAll();
         _depositAllRound(1);
+        _verifyAllRound(1);
         circle.settleRound(1);
         picker.fulfillWinner(1);
         vm.expectRevert(TontineCircle.AlreadySettled.selector);
@@ -167,6 +201,7 @@ contract TontineTest is TestFhevm {
         _joinAll();
         _depositAs(0);
         vm.warp(circle.roundDeadline(1) + 1);
+        _verifyAllRound(1);
         circle.settleRound(1); // kicks members 1..4, pays member 0
 
         (externalEuint64 enc, bytes memory proof) = encryptUint64(AMOUNT, address(circle), memberAccounts[1].addr);
@@ -213,6 +248,7 @@ contract TontineTest is TestFhevm {
         _joinAll();
         for (uint256 round = 1; round <= N; round++) {
             _depositAllRound(round);
+            _verifyAllRound(round);
             circle.settleRound(round);
             picker.fulfillWinner(round);
 

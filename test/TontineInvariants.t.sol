@@ -6,6 +6,8 @@ import {FHE, euint64, externalEuint64} from "@fhevm/solidity/lib/FHE.sol";
 import {TontineCircle} from "../src/TontineCircle.sol";
 import {Mock7984, SequentialPicker, ShufflingPicker} from "./mocks/Mocks.sol";
 import {IERC7984} from "../src/IERC7984.sol";
+import {LibFhevmCoprocessorConfig, CoprocessorConfig} from "@fhevm/forge/_host/shared/LibFhevmCoprocessorConfig.sol";
+import {Plaintexts} from "@fhevm/forge/LibPlaintexts.sol";
 
 /// @notice Invariant suite: no matter the deposit order, who misses rounds, or
 ///         which picker wins, the circle must uphold its core promises:
@@ -26,6 +28,15 @@ contract TontineInvariants is TestFhevm {
 
     function setUp() public override {
         super.setUp();
+
+        // Coprocessor config untuk test contract (lihat TontineTest.setUp).
+        (bool ok, bytes memory ret) = address(fhevm).staticcall(
+            abi.encodeWithSignature("resolveStack(address)", address(0)));
+        require(ok, "resolveStack failed");
+        (address acl, address exec, address kmsV, address iv, , , ) =
+            abi.decode(ret, (address, address, address, address, address, bool, bool));
+        LibFhevmCoprocessorConfig.setCoprocessor(
+            CoprocessorConfig({ACLAddress: acl, CoprocessorAddress: exec, KMSVerifierAddress: kmsV}));
 
         asset = new Mock7984();
         asset.setPotFallback(AMOUNT * N); // full-pot default for payout decryption
@@ -58,6 +69,16 @@ contract TontineInvariants is TestFhevm {
             if (circle.winnerOf(r) == w) return true;
         }
         return false;
+    }
+
+    function _verifyAllRound(uint256 round) internal {
+        for (uint256 i = 0; i < members.length; i++) {
+            if (!circle.hasPendingVerification(round, members[i])) continue;
+            bytes32[] memory handles = new bytes32[](1);
+            handles[0] = FHE.toBytes32(circle.pendingExactOf(round, members[i]));
+            (Plaintexts memory pt, bytes memory decryptionProof) = decryptPublicWithSignatures(handles);
+            circle.fulfillVerification(round, members[i], pt.abiEncoded(), decryptionProof);
+        }
     }
 
     function testFuzz_fullCircleInvariants(uint256 seed) public {
@@ -102,6 +123,7 @@ contract TontineInvariants is TestFhevm {
             }
             asset.setPotFallback(payersThisRound * AMOUNT);
 
+            _verifyAllRound(round);
             circle.settleRound(round);
             if (circle.winnerPending(round)) {
                 picker.fulfillWinner(round);
